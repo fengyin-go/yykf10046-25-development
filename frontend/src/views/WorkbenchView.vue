@@ -15,6 +15,55 @@
       </div>
     </header>
 
+    <section
+      v-if="moduleKey === 'prediction'"
+      class="infer-panel"
+      data-testid="prediction-infer-panel"
+    >
+      <h3>真实推理入口 · 当前在线模型归因</h3>
+      <p class="infer-hint">
+        从预测入口发送一条有明确分类的描述，后端用当前在线模型推理，返回模型版本、真实类别、
+        置信度与可核对依据，并落一条预测回执（空集处置与恢复期间旧模型持续服务）。
+      </p>
+      <div class="infer-form">
+        <textarea
+          v-model="inferText"
+          class="infer-textarea"
+          data-testid="prediction-infer-text"
+          rows="3"
+          placeholder="例如：我这个月的账单里有一笔未授权的会员自动续费，还出现了重复扣费，请核对这笔扣费。"
+        ></textarea>
+        <button
+          class="btn primary"
+          data-testid="prediction-infer-submit"
+          type="button"
+          :disabled="inferLoading"
+          @click="runInference"
+        >
+          {{ inferLoading ? '推理中…' : '发送真实推理' }}
+        </button>
+      </div>
+      <p v-if="inferError" class="error-text" data-testid="prediction-infer-error">{{ inferError }}</p>
+      <div v-if="inferResult" class="infer-output" data-testid="prediction-infer-result">
+        <p class="infer-headline">
+          模型版本：<strong data-testid="prediction-infer-version">{{ inferResult.model_version }}</strong>
+          ｜真实类别：<strong data-testid="prediction-infer-category">{{ inferResult.category }}</strong>
+          ｜置信度：{{ inferResult.confidence }}
+        </p>
+        <p class="infer-attribution">{{ inferResult.attribution }}</p>
+        <p class="infer-receipt">
+          原回执：{{ inferReceiptCode }}（预测记录 id={{ inferReceiptId }}），
+          可在下方列表核对「模型版本 / 预测类别」。
+        </p>
+        <ul class="infer-basis">
+          <li v-for="(basisItem, index) in inferResult.basis ?? []" :key="index">
+            <span class="basis-tag">{{ basisItem['类型'] }}</span>
+            {{ basisItem['依据说明'] || basisItem['摘要'] || JSON.stringify(basisItem) }}
+          </li>
+        </ul>
+      </div>
+    </section>
+
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
         <span class="stat-label">{{ item.label }}</span>
@@ -103,6 +152,7 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
+import { workflowApi, type Row } from '@/api/workflow'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -115,6 +165,31 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const inferText = ref(
+  '我这个月的账单里有一笔39元的会员自动续费，我没有开通也没有授权，还出现了重复扣费，请核对这笔扣费。',
+)
+const inferLoading = ref(false)
+const inferError = ref('')
+const inferResult = ref<Row | null>(null)
+const inferReceiptCode = ref('')
+const inferReceiptId = ref<number | string>('')
+
+async function runInference() {
+  inferLoading.value = true
+  inferError.value = ''
+  try {
+    const result = await workflowApi.infer(inferText.value)
+    if (!result.ok) throw new Error(result.message || '推理失败')
+    inferResult.value = result.result as Row
+    inferReceiptCode.value = result.receipt?.['登记编号'] ?? ''
+    inferReceiptId.value = result.receipt?.id ?? ''
+    await reload()
+  } catch (error) {
+    inferError.value = error instanceof Error ? error.message : '推理请求失败'
+  } finally {
+    inferLoading.value = false
+  }
+}
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -192,3 +267,46 @@ async function reload() {
 
 onMounted(reload)
 </script>
+
+<style scoped>
+.infer-panel {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin: 12px 0;
+}
+.infer-panel h3 { margin: 0 0 4px; font-size: 15px; }
+.infer-hint { color: var(--muted); font-size: 12px; line-height: 1.6; margin: 0 0 10px; }
+.infer-form { display: flex; gap: 10px; align-items: stretch; }
+.infer-textarea {
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  resize: vertical;
+}
+.infer-output {
+  margin-top: 10px;
+  background: #f6f9f5;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+.infer-headline { margin: 0 0 6px; }
+.infer-attribution { line-height: 1.7; margin: 0 0 6px; }
+.infer-receipt { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+.infer-basis { margin: 0; padding-left: 18px; line-height: 1.7; font-size: 12px; }
+.basis-tag {
+  display: inline-block;
+  background: #dce9cc;
+  color: #163e32;
+  border-radius: 4px;
+  padding: 0 6px;
+  margin-right: 6px;
+  font-size: 11px;
+}
+</style>

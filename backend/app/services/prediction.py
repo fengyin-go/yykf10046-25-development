@@ -1,4 +1,8 @@
-"""预测结果领域服务：低置信度自动标记需要人工复核，关联模型版本和分类树。"""
+"""预测结果领域服务：低置信度自动标记需要人工复核，关联模型版本和分类树。
+
+真实在线推理入口在 ``app.routers.workflow``（``POST /api/prediction/infer``），
+推理回执同样落库到本模块，携带旧在线模型的版本、类别与依据。
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -19,15 +23,23 @@ class PredictionService(BaseModuleService):
 
     def _check_confidence_threshold(self, confidence: float) -> bool:
         """检查置信度是否低于阈值，低于阈值需要人工复核。"""
-        rules = store.rows("confidence")
-        for rule in rules:
-            if rule.get("status") == "已确认":
+        for rule in store.rows("confidence"):
+            if rule.get("status") != "已确认":
+                continue
+            try:
                 threshold = float(rule.get("最低阈值", 50))
-                if confidence < threshold:
-                    return True
+            except (TypeError, ValueError):
+                continue
+            if confidence < threshold:
+                return True
         return False
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def _run_action(
+        self,
+        entry_id: int,
+        action: str,
+        payload: Any | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
@@ -35,7 +47,10 @@ class PredictionService(BaseModuleService):
         if target is None:
             return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
         if target == "已确认":
-            conf = float(entry.get("置信度", 100))
+            try:
+                conf = float(entry.get("置信度", 100))
+            except (TypeError, ValueError):
+                conf = 100.0
             if self._check_confidence_threshold(conf):
                 entry["abnormal"] = True
         entry["status"] = target
